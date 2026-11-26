@@ -161,9 +161,14 @@ Client (HTTP :80 / HTTPS :443)
 ## Part 3: Cloud Deployment
 
 ### Exercise 3.1 / 3.2: Deploy Agent Part 6 (`06-lab-complete/`)
-- **Nền tảng chính:** *(Điền Railway hoặc Render sau khi deploy)*
-- **Public URL:** *(Điền URL sau khi deploy)*
-- **Screenshots:** `screenshots/dashboard.png`, `screenshots/running.png`, `screenshots/test.png`
+- **Nền tảng chính:** Render (Web Service Docker + Key Value Redis)
+- **Public URL:** `https://k5-l3b-day14-caominhquang-2a202603906.onrender.com`
+- **Kết quả 4 lệnh kiểm tra CP6:**
+  - `GET /health` → `200` (`{"status":"ok","uptime_seconds":648.3,"environment":"production"}`)
+  - `GET /ready` → `200` (`{"ready":true}`)
+  - `POST /ask` (không có `X-API-Key`) → `401`
+  - `POST /ask` (có `X-API-Key`) → `200` (`{"question":"Hello","answer":"Đây là câu trả lời từ AI agent (mock). Trong production, đây sẽ là response từ OpenAI/Anthropic.","cost_usd":2.1e-05}`)
+- **Screenshots:** [dashboard.png](screenshots/dashboard.png), [running.png](screenshots/running.png), [test.png](screenshots/test.png)
 
 ### So sánh `railway.toml` vs `render.yaml` (`06-lab-complete/`)
 - **Điểm giống nhau:** Đều khai báo cấu hình build bằng `Dockerfile` và đặt health check endpoint là `/health` để nền tảng tự động kiểm tra sức khỏe container khi deploy.
@@ -378,6 +383,30 @@ Kết quả chạy đầy đủ `python check_production_ready.py` trong WSL2 Ub
 
 ---
 
+## Part 7: Benchmark & Observability (Bước 1: Benchmark Local — Exercise 7.1–7.3)
+
+> Báo cáo chi tiết đã được lưu trong [BENCHMARK_REPORT.md](BENCHMARK_REPORT.md) và các file JSON trong `06-lab-complete/benchmark-observability/develop/reports/`.
+
+### 1. Load Test — Concurrency vs Latency (agent v2, 300 requests)
+- `concurrency=1`: `4.07 req/s`, `p50=192.7ms`, `p95=226.4ms`, `p99=1708.0ms`, `error=2.00%` (✅ PASS SLO)
+- `concurrency=10`: `36.23 req/s`, `p50=192.2ms`, `p95=228.9ms`, `p99=1699.7ms`, `error=1.00%` (✅ PASS SLO)
+- `concurrency=50`: `103.78 req/s`, `p50=198.7ms`, `p95=272.4ms`, `p99=1731.8ms`, `error=0.67%` (✅ PASS SLO)
+- `concurrency=100`: `59.92 req/s`, `p50=333.2ms`, `p95=2837.6ms`, `p99=3586.7ms`, `error=0.33%` (❌ FAIL SLO p95 ≤ 500ms do quá tải 1 process uvicorn).
+
+### 2. Tail Latency (`MOCK_SLOW_RATE`, 300 requests, concurrency=20)
+- `MOCK_SLOW_RATE=0`: `avg=194.7ms`, `p95=223.0ms`, `p99=246.2ms`
+- `MOCK_SLOW_RATE=0.03`: `avg=243.2ms`, `p95=248.2ms`, `p99=1700.7ms`
+- `MOCK_SLOW_RATE=0.1`: `avg=408.3ms`, `p95=1702.2ms`, `p99=1717.8ms`
+- **Kết luận:** `p95`/`p99` nhạy với tail latency; nếu chỉ đo `avg` (`243ms` hay `408ms`) sẽ bỏ sót việc 1%–10% người dùng phải chờ >1.7s.
+
+### 3. Eval & Quality Gate (`eval/run_eval.py` trên 23 câu golden dataset)
+- **Agent v1:** Accuracy `4.3%` (`1/23`), `avg_tokens=57.0`, `total_cost=$0.000403`, `cost_per_correct=$0.00040275` (❌ FAIL).
+- **Agent v2 (trước khi sửa KB):** Accuracy `91.3%` (`21/23`), `avg_tokens=109.0`, `total_cost=$0.000759`, `cost_per_correct=$0.00003616` (✅ PASS ngưỡng 80%, 0 regression). Hai câu thiếu là `security-02` (JWT vs API key) và `scaling-03` (Kubernetes HPA).
+- **Agent v2 (sau khi bổ sung `KNOWLEDGE_BASE` trong `develop/utils/mock_llm.py`):** Accuracy `100.0%` (`23/23`), `avg_tokens=113.7`, `total_cost=$0.000791`, `cost_per_correct=$0.00003439`, chạy với `--min-accuracy 1.0 --baseline reports/eval_v2.json` đạt `Quality gate ... ✅ PASS`.
+- **CI/CD Quality Gate:** Việc chạy `run_eval.py --min-accuracy <ngưỡng> --baseline <file>` trả về exit code `1` nếu accuracy tụt dưới ngưỡng hoặc có bất kỳ câu nào bị regression, giúp chặn deploy tự động trong pipeline CI trước khi code lỗi lọt ra production.
+
+---
+
 ## AI log
 
 - **CP1 (Part 1):** Hỏi AI đọc code `01-localhost-vs-production/develop/app.py` và `01-localhost-vs-production/production/app.py`, chạy thử cả hai bản trong WSL2 Ubuntu và tổng hợp kết quả vào `MISSION_ANSWERS.md`. Đã kiểm tra lại từng dòng code tham chiếu và chạy `curl` lấy output thực tế.
@@ -385,4 +414,7 @@ Kết quả chạy đầy đủ `python check_production_ready.py` trong WSL2 Ub
 - **CP3 (Part 4):** Hỏi AI đọc `04-api-gateway/develop/app.py`, `04-api-gateway/production/app.py`, `cost_guard.py`; chạy kiểm thử API Key (401/403/200) và JWT + vòng lặp Rate Limit (401/200/429) trong WSL2 Ubuntu, che token rồi ghi output thực tế và giải thích vào `MISSION_ANSWERS.md`.
 - **CP4 (Part 5):** Hỏi AI đọc `05-scaling-reliability/README.md`, `develop/app.py`, `production/docker-compose.yml`, `test_stateless.py`; chạy kiểm thử health/ready, graceful shutdown (SIGTERM) và stack 3 instance với Redis + Nginx (`-p k5-day14-scaling`), rồi ghi output thực tế vào `MISSION_ANSWERS.md`.
 - **CP5 (Part 6):** Hỏi AI hoàn thiện các file TODO trong `06-lab-complete/` (`app/*.py`, `Dockerfile`, `docker-compose.yml`, `.dockerignore`, `.env.example`, `railway.toml`, `render.yaml`). Đã chạy lại `check_production_ready.py` chế độ đầy đủ trong WSL2 Ubuntu với Docker đang chạy và xác nhận đạt `PASS 12/12` (43/43 checks).
+- **CP6 (Part 3):** Hỏi AI đọc `03-cloud-deployment/production-cloud-run/cloudbuild.yaml` và `service.yaml`, so sánh `railway.toml` vs `render.yaml`, kiểm thử Public URL trên Render qua 4 lệnh CP6 + `check_production_ready.py --public-url`, rồi cập nhật `DEPLOYMENT.md`, `MISSION_ANSWERS.md` và lưu 3 ảnh trong `screenshots/`.
+- **CP7 (Part 7 Bước 1):** Hỏi AI hỗ trợ chạy `load_test.py` (4 mức concurrency, 3 mức `MOCK_SLOW_RATE`) và `eval/run_eval.py` cho agent v1/v2 trong WSL2 Ubuntu, bổ sung 2 entry còn thiếu (`jwt/api key`, `kubernetes/hpa`) vào `KNOWLEDGE_BASE` trong `develop/utils/mock_llm.py` để đạt 100% accuracy (23/23), rồi tổng hợp số liệu thực đo vào `BENCHMARK_REPORT.md` và `MISSION_ANSWERS.md`.
+
 
