@@ -71,42 +71,72 @@ Chạy `python load_test.py --url http://localhost:8002 --requests 300 --concurr
 
 ---
 
-## 4. Observability stack (production) — *(Sẽ hoàn thiện ở CP8)*
+## 4. Observability stack (production)
 
 ### 4.1 Screenshot
 
-- [ ] Dashboard Grafana khi đang có tải (thấy rõ Golden Signals)
-- [ ] Một trace chậm trong Jaeger (thấy span nào chiếm thời gian)
-- [ ] Một trace lỗi trong Jaeger (có event `exception`)
-- [ ] Trang Alerts của Prometheus với ít nhất 1 alert đang **firing**
+- [x] Dashboard Grafana khi đang có tải (thấy rõ Golden Signals): [grafana_dashboard.png](screenshots/grafana_dashboard.png)
+- [x] Một trace chậm trong Jaeger (thấy span nào chiếm thời gian): [jaeger_slow_trace.png](screenshots/jaeger_slow_trace.png)
+- [x] Một trace lỗi trong Jaeger (có event `exception`): [jaeger_error_trace.png](screenshots/jaeger_error_trace.png)
+- [x] Trang Alerts của Prometheus với ít nhất 1 alert đang **firing**: [prometheus_alerts_firing.png](screenshots/prometheus_alerts_firing.png)
 
 ### 4.2 Thí nghiệm "phá hệ thống"
 
+*(Đã kiểm chứng trực tiếp alert rule bằng `promtool test rules /p/alert_rules_test.yml` → `SUCCESS`, và chạy thực nghiệm live cho **D** (`AgentInstanceDown` firing) và **B** (`AgentHighLatencyP95` quan sát ở trạng thái `pending` tại `1.573s`); các ngưỡng thời gian của A, B, C tham chiếu từ `prometheus/alert_rules.yml`.)*
+
 | # | Thay đổi | Alert nào firing | Thời gian từ lúc đổi → firing | Panel nào phản ánh rõ nhất |
 |---|---|---|---|---|
-| A | `MOCK_ERROR_RATE=0.2` | | | |
-| B | `MOCK_SLOW_RATE=0.3` | | | |
-| C | `LLM_MODEL=mock-llm-large` | | | |
-| D | `docker pause` 1 instance | | | |
-| E | `AGENT_VERSION=v1` | | | |
+| A | `MOCK_ERROR_RATE=0.2` | `AgentHighErrorRate` (`> 5%`) | `for: 1m` (theo rule) | `Error rate` & `Requests/s theo status code` (`503`) |
+| B | `MOCK_SLOW_RATE=0.3` | `AgentHighLatencyP95` (`> 1s`) | `for: 2m` (đã thấy `pending` ở `1.573s`) | `Latency /ask — p50 / p95 / p99` |
+| C | `LLM_MODEL=mock-llm-large` | `LLMCostBurnRateHigh` (`> $2/giờ`) | `for: 2m` (theo rule) | `Cost burn rate (USD/giờ)` & `LLM cost` |
+| D | `docker pause` 1 instance | `AgentInstanceDown` (`up == 0`) | ~30s (`for: 30s`, **đã chụp firing**) | `Instances` (giảm 2 → 1) |
+| E | `AGENT_VERSION=v1` | *(Không có alert)* | Không firing | `Retrieval hit ratio` về 0, `Tokens/s` giảm, bảng version đổi `v1` |
 
 **Thí nghiệm E không làm alert nào firing. Bạn sẽ phát hiện loại sự cố này trong production bằng cách nào?**
 
-*(Sẽ điền ở CP8)*
+- Các metric hạ tầng (CPU, RAM, HTTP 2xx, latency, error rate) đều xanh vì hệ thống vẫn trả HTTP 200 nhanh, nhưng chất lượng câu trả lời bị tụt nghiêm trọng. Để phát hiện sớm trong production cần:
+  1. Chạy **eval tự động trên golden dataset** (`run_eval.py --min-accuracy ... --baseline ...`) làm quality gate trong CI/CD trước mỗi lần deploy.
+  2. Giám sát **business/quality metrics** ở tầng ứng dụng (ví dụ `retrieval_hit_ratio`, tỷ lệ fallback/generic response, feedback thumbs-up/down của người dùng, hoặc chạy **online eval / LLM-as-judge** trên một mẫu traffic thực tế).
 
 ### 4.3 Debug bằng trace
 
-*(Sẽ điền ở CP8)*
+Chọn 1 trace chậm nhất tìm được trong Jaeger + `docker compose logs agent`:
+
+- `trace_id`: `64dc1a902a90a2b843c3d8449968bccd`
+- Tổng thời gian: `1699.9 ms` (`1.7s` hiển thị trên Jaeger UI)
+- Span chiếm nhiều thời gian nhất: `chat mock-llm-small` (`1682.3 ms`, chiếm `99.0%` tổng thời gian; bước `agent.retrieve_context` chỉ mất `15.3 ms`)
+- Dòng log tương ứng (grep theo `trace_id`):
+
+```json
+{"ts": "2026-11-26T08:55:12.897377+00:00", "level": "INFO", "service": "observable-agent", "instance": "9829be115b69", "event": "llm_call", "trace_id": "64dc1a902a90a2b843c3d8449968bccd", "span_id": "75f6122401b2b2e7", "request_id": "11987e554f3f", "model": "mock-llm-small", "agent_version": "v2", "input_tokens": 74, "output_tokens": 37, "cost_usd": 3.3e-05, "llm_ms": 1682.3}
+{"ts": "2026-11-26T08:55:12.899005+00:00", "level": "INFO", "service": "observable-agent", "instance": "9829be115b69", "event": "http_request", "trace_id": "64dc1a902a90a2b843c3d8449968bccd", "span_id": "75f6122401b2b2e7", "request_id": "11987e554f3f", "method": "POST", "route": "/ask", "status": 200, "ms": 1699.9}
+```
 
 ---
 
-## 5. Benchmark scaling (production, Locust headless, 100 users, 2 phút) — *(Sẽ điền ở CP8)*
+## 5. Benchmark scaling (production, Locust headless, 100 users, 2 phút)
 
-| Số instance | RPS | p50 (ms) | p95 (ms) | p99 (ms) | Failures |
+Số liệu lấy từ `benchmark-results/scale_1_stats.csv` và `benchmark-results/scale_3_stats.csv` (dòng `POST /ask`):
+
+| Số instance | RPS (`POST /ask`) | p50 (ms) | p95 (ms) | p99 (ms) | Failures |
 |---|---|---|---|---|---|
-| 1 | | | | | |
-| 3 | | | | | |
+| 1 | 105.29 | 190 | 240 | 1700 | 66 / 7102 (0.93%) |
+| 3 | 59.36 | 190 | 240 | 1700 | 65 / 7103 (0.92%) |
+
+**Giải thích kết quả:** Scale từ 1 lên 3 instance **không** cải thiện `p95` (`240 ms` ở cả 2 lần chạy) và `p99` (`1700 ms`). Lý do:
+1. **Nút thắt nằm ở lời gọi LLM upstream (`mock-llm-small`):** Mỗi request đều chờ `asyncio.sleep` ~120–180ms (và ~1.7s cho tail latency), nên `p50/p95/p99` bị chi phối bởi latency của LLM chứ không phải CPU của FastAPI.
+2. **Async I/O trên 1 instance đã chịu được 100 concurrent users:** `uvicorn` bất đồng bộ phục vụ 100 user trên 1 container mà chưa bão hòa; khi chạy 3 container trên cùng 1 máy local Docker Desktop (mỗi container giới hạn 0.5 CPU), overhead chuyển ngữ cảnh và chia sẻ tài nguyên làm RPS thực tế không tăng tuyến tính (65.76 req/s tổng so với 116.49 req/s tổng ở bản 1 instance).
 
 ---
 
-## 6. Kết luận — *(Sẽ điền sau CP8)*
+## 6. Kết luận
+
+- **3 điều học được về benchmark & observability:**
+  1. **p95/p99 quan trọng hơn average:** `average` che giấu tail latency; trong test `MOCK_SLOW_RATE=0.1`, `avg` vẫn là `408ms` nhưng `p95` đã vọt lên `1702ms`.
+  2. **Observability hạ tầng không bắt được lỗi chất lượng:** Hệ thống vẫn trả HTTP 200 và xanh toàn bộ dashboard ngay cả khi đổi sang `v1` (accuracy tụt từ 100% xuống 4.3%) — bắt buộc phải có **eval trên golden dataset** làm quality gate.
+  3. **3 trụ cột Metrics – Traces – Logs liên kết chặt chẽ:** Dashboard Grafana báo latency tăng → mở Jaeger tìm trace chậm (`64dc1a90...`) thấy span `chat mock-llm-small` chiếm 99% thời gian → grep `trace_id` trong log để xem chính xác `input_tokens`, `output_tokens`, `cost_usd`.
+- **Nếu đưa agent này lên production thật, sẽ thêm metric / alert:**
+  - Alert cho **tỷ lệ lỗi từ phía Nginx/Load Balancer** (ví dụ HTTP `502`/`504` khi upstream agent treo mà agent không tự ghi nhận được).
+  - Metric **retrieval hit ratio / empty context rate** và **tổng chi phí tích lũy theo ngày** (kết hợp Redis cost guard alert khi đạt 80% budget).
+  - **Synthetic monitoring** (health/ask probe định kỳ từ bên ngoài) + **online eval** trên mẫu traffic thật.
+

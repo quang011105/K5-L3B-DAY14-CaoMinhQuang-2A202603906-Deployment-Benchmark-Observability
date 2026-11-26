@@ -407,6 +407,35 @@ Kết quả chạy đầy đủ `python check_production_ready.py` trong WSL2 Ub
 
 ---
 
+## Part 7: Benchmark & Observability (Bước 2: Full Stack — Exercise 7.4–7.7)
+
+> Báo cáo đầy đủ kèm bảng số liệu và phân tích được lưu tại [BENCHMARK_REPORT.md](BENCHMARK_REPORT.md), kết quả Locust CSV tại `06-lab-complete/benchmark-observability/production/benchmark-results/` (`scale_1_stats.csv`, `scale_3_stats.csv`) và 4 ảnh chụp tại `screenshots/`.
+
+### 1. Kiểm thử Alert Rules & Stack (`production/`)
+- **Unit test alert rules (`promtool test rules /p/alert_rules_test.yml`):** `SUCCESS`.
+- **Test gateway Nginx (`http://localhost:8080`):**
+  - `POST /ask` có `X-API-Key: day14-lab-key` → `200 OK`, trả header `x-trace-id`, `x-request-id`, `X-Served-By`.
+  - `GET /metrics` qua Nginx → `404 Not Found` (được chặn từ bên ngoài, chỉ Prometheus nội bộ scrape).
+- **4 Screenshots đã chụp:**
+  - [grafana_dashboard.png](screenshots/grafana_dashboard.png) — Golden Signals + Latency/Traffic + LLM panels khi đang có tải Locust.
+  - [jaeger_slow_trace.png](screenshots/jaeger_slow_trace.png) — Trace chậm `64dc1a902a90a2b843c3d8449968bccd` (`1.7s`, span `chat mock-llm-small` chiếm `1682.3 ms` ~99%).
+  - [jaeger_error_trace.png](screenshots/jaeger_error_trace.png) — Trace lỗi `3ae1f852832b8ddd03db2a677c895fd6` (`HTTP 503`, span `chat mock-llm-small` có lỗi `Upstream LLM error`).
+  - [prometheus_alerts_firing.png](screenshots/prometheus_alerts_firing.png) — `AgentInstanceDown` ở trạng thái **`FIRING (1)`** sau khi `docker pause` `agent-1`.
+
+### 2. Trả lời câu hỏi thảo luận (Part 7)
+1. **Agent v2 dashboard toàn màu xanh nhưng trả lời sai — observability hạ tầng có bắt được không?**
+   - Không, vì HTTP 200, latency và CPU đều bình thường. Cần thêm **eval tự động trên golden dataset** (quality gate trong CI/CD), theo dõi `retrieval_hit_ratio`, feedback người dùng hoặc online LLM-as-judge.
+2. **Vì sao Prometheus dùng mô hình pull? Cloud Run (scale về 0) có phù hợp không?**
+   - Pull giúp Prometheus chủ động kiểm soát tần suất scrape, tự phát hiện target chết (`up == 0`) và không bị target đẩy quá tải. Tuy nhiên với Cloud Run (scale về 0, không giữ IP cố định), pull không phù hợp vì container có thể tắt trước khi bị scrape → nên dùng mô hình **push** (ví dụ OpenTelemetry Collector / Cloud Monitoring / Pushgateway).
+3. **Thêm label `user_id` vào `http_requests_total` với 100.000 user?**
+   - Gây **bùng nổ cardinality** (hàng trăm nghìn time series mới cho mỗi tổ hợp route/status), làm Prometheus tốn RAM nghiêm trọng, chậm query và có thể OOM crash.
+4. **Trace mọi request vs sampling (10%) đánh đổi điều gì?**
+   - Trace 100% tốn CPU, băng thông mạng và dung lượng lưu trữ Jaeger khi traffic lớn. Sampling 10% tiết kiệm tài nguyên nhưng đánh đổi khả năng bắt các lỗi hiếm gặp (<1%) nếu không dùng tail-based sampling (luôn giữ trace lỗi/chậm).
+5. **Alert error rate dùng `for: 1m` — đặt `for: 0s` hoặc `for: 30m` có vấn đề gì?**
+   - `for: 0s` gây **alert fatigue** (báo động giả ngay khi có spike ngắn vài giây); `for: 30m` lại quá chậm, lỗi kéo dài nửa tiếng ảnh hưởng nhiều người dùng mới báo động.
+
+---
+
 ## AI log
 
 - **CP1 (Part 1):** Hỏi AI đọc code `01-localhost-vs-production/develop/app.py` và `01-localhost-vs-production/production/app.py`, chạy thử cả hai bản trong WSL2 Ubuntu và tổng hợp kết quả vào `MISSION_ANSWERS.md`. Đã kiểm tra lại từng dòng code tham chiếu và chạy `curl` lấy output thực tế.
@@ -416,5 +445,7 @@ Kết quả chạy đầy đủ `python check_production_ready.py` trong WSL2 Ub
 - **CP5 (Part 6):** Hỏi AI hoàn thiện các file TODO trong `06-lab-complete/` (`app/*.py`, `Dockerfile`, `docker-compose.yml`, `.dockerignore`, `.env.example`, `railway.toml`, `render.yaml`). Đã chạy lại `check_production_ready.py` chế độ đầy đủ trong WSL2 Ubuntu với Docker đang chạy và xác nhận đạt `PASS 12/12` (43/43 checks).
 - **CP6 (Part 3):** Hỏi AI đọc `03-cloud-deployment/production-cloud-run/cloudbuild.yaml` và `service.yaml`, so sánh `railway.toml` vs `render.yaml`, kiểm thử Public URL trên Render qua 4 lệnh CP6 + `check_production_ready.py --public-url`, rồi cập nhật `DEPLOYMENT.md`, `MISSION_ANSWERS.md` và lưu 3 ảnh trong `screenshots/`.
 - **CP7 (Part 7 Bước 1):** Hỏi AI hỗ trợ chạy `load_test.py` (4 mức concurrency, 3 mức `MOCK_SLOW_RATE`) và `eval/run_eval.py` cho agent v1/v2 trong WSL2 Ubuntu, bổ sung 2 entry còn thiếu (`jwt/api key`, `kubernetes/hpa`) vào `KNOWLEDGE_BASE` trong `develop/utils/mock_llm.py` để đạt 100% accuracy (23/23), rồi tổng hợp số liệu thực đo vào `BENCHMARK_REPORT.md` và `MISSION_ANSWERS.md`.
+- **CP8 (Part 7 Bước 2):** Hỏi AI hỗ trợ chạy `promtool test rules`, sửa `PYTHONUSERBASE` trong `production/Dockerfile` để container agent khởi động đúng, chạy stack `docker compose -p k5-day14-observability`, benchmark Locust headless 100 users trong 2 phút cho 1 vs 3 instance, debug `trace_id` qua log và Jaeger, thực nghiệm `docker pause` kích hoạt alert `AgentInstanceDown` firing, chụp 4 ảnh vào `screenshots/` rồi dọn dẹp stack (`down -v`) và cập nhật `BENCHMARK_REPORT.md` + `MISSION_ANSWERS.md`.
+
 
 
